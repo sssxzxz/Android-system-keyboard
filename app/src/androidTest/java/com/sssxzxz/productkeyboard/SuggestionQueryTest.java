@@ -10,6 +10,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public class SuggestionQueryTest extends InstrumentationTestCase {
+    private static ModelMatcher.Index index(String model) { return new ModelMatcher.Index(Arrays.asList(model)); }
     public void testSlowEditorDoesNotBlockMainAndOnlyLatestQueryPublishes() throws Exception {
         CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1), delivered = new CountDownLatch(1);
         SuggestionQuery[] query = new SuggestionQuery[1];
@@ -25,7 +26,7 @@ public class SuggestionQueryTest extends InstrumentationTestCase {
                         return "";
                     }
                 };
-                query[0].request(slow,Arrays.asList("old"),false,(matches,text) -> stale.incrementAndGet());
+                query[0].request(slow,index("old"),false,true,(matches,text) -> stale.incrementAndGet());
             });
             assertTrue(entered.await(3,TimeUnit.SECONDS));
             AtomicInteger clicks = new AtomicInteger();
@@ -36,8 +37,8 @@ public class SuggestionQueryTest extends InstrumentationTestCase {
                     @Override public CharSequence getSelectedText(int flags) { reads.incrementAndGet(); return ""; }
                     @Override public CharSequence getTextBeforeCursor(int n,int flags) { return "089"; }
                 };
-                for (int i=0;i<20;i++) query[0].request(latest,Arrays.asList("089-A"),false,(matches,text) -> stale.incrementAndGet());
-                query[0].request(latest,Arrays.asList("089-B"),false,(matches,text) -> {
+                for (int i=0;i<20;i++) query[0].request(latest,index("089-A"),false,true,(matches,text) -> stale.incrementAndGet());
+                query[0].request(latest,index("089-B"),false,true,(matches,text) -> {
                     assertSame(Looper.getMainLooper(),Looper.myLooper());
                     assertEquals(Arrays.asList("089-B"),matches); delivered.countDown();
                 });
@@ -59,7 +60,7 @@ public class SuggestionQueryTest extends InstrumentationTestCase {
                 BaseInputConnection broken = new BaseInputConnection(new View(getInstrumentation().getTargetContext()),true) {
                     @Override public CharSequence getSelectedText(int flags) { throw new IllegalStateException("Editor closed"); }
                 };
-                query[0].request(broken,Arrays.asList("089"),false,(matches,text) -> {
+                query[0].request(broken,index("089"),false,true,(matches,text) -> {
                     assertTrue(matches.isEmpty()); delivered.countDown();
                 });
             });

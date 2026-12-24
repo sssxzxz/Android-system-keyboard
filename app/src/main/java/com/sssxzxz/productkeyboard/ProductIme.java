@@ -16,12 +16,26 @@ public class ProductIme extends InputMethodService {
     private float unit = 1f;
     private HorizontalScrollView modelBar;
     private LinearLayout modelItems;
-    private List<String> modelCatalog = Collections.emptyList();
+    private final List<Button> modelPool = new ArrayList<>();
+    private ModelMatcher.Index modelCatalog = ModelMatcher.Index.EMPTY;
+    private int catalogRequest;
+    private KeyboardGrid keyGrid;
+    /** Settings that change key faces or geometry set this; otherwise the built keyboard is reused. */
+    private boolean keyboardDirty = true;
+    private int builtWidth, builtHeight, builtDensity;
+    private boolean inputActive;
+    private static final int SELECTION_UNKNOWN = 0, SELECTION_NONE = 1, SELECTION_RANGE = 2;
+    /** Last selection reported by the editor, so keys need not block on asking for it. */
+    private int selection = SELECTION_UNKNOWN;
+    // SharedPreferences holds listeners weakly: this field keeps it alive.
+    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener prefsListener = (data, key) -> {
+        if (key == null || key.equals("models")) loadModels();
+        if (key == null || key.equals("scale") || key.equals("gridLayout.v1") || key.startsWith("sharedCustom.")) keyboardDirty = true;
+    };
     private boolean privateEditor;
     private boolean keyboardTouching;
     private final CandidateVisibility candidateVisibility = new CandidateVisibility();
     private boolean completingModel;
-    private int extractionToken;
     private final android.os.Handler suggestionHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable suggestionRefresh = this::refreshModelsNow;
     private SuggestionQuery suggestionQuery;
@@ -32,8 +46,26 @@ public class ProductIme extends InputMethodService {
     private String selectedLayoutKey;
     private int keyboardHeight;
     @Override public boolean onEvaluateFullscreenMode() { return false; }
-    @Override public View onCreateInputView() {
+    @Override public void onCreate() {
+        super.onCreate();
         prefs = new Preferences(this);
+        prefs.listen(prefsListener);
+        loadModels();
+    }
+    /** Up to 20000 models: parse once off the input thread, again only when the catalog changes. */
+    private void loadModels() {
+        final int request = ++catalogRequest;
+        new Thread(() -> {
+            ModelMatcher.Index index = new ModelMatcher.Index(prefs.models());
+            suggestionHandler.post(() -> {
+                if (request != catalogRequest) return;
+                modelCatalog = index;
+                applyModelBar();
+                refreshModels();
+            });
+        }, "keyboard-catalog").start();
+    }
+    @Override public View onCreateInputView() {
         host = new FrameLayout(this) {
             @Override public boolean dispatchTouchEvent(MotionEvent event) {
                 int action = event.getActionMasked();
@@ -61,6 +93,11 @@ public class ProductIme extends InputMethodService {
         });
         showKeyboard(); return host;
     }
+    @Override public void onStartInput(EditorInfo info, boolean restarting) {
+        super.onStartInput(info, restarting);
+        // Trust the selection only after this editor has proved that it reports changes.
+        selection = SELECTION_UNKNOWN;
+    }
     @Override public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
         int variation = info.inputType & android.text.InputType.TYPE_MASK_VARIATION;
@@ -70,36 +107,42 @@ public class ProductIme extends InputMethodService {
                  variation == android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
                  variation == android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD)) ||
                 (type == android.text.InputType.TYPE_CLASS_NUMBER && variation == android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        if (prefs != null) modelCatalog = prefs.models();
-        candidateVisibility.beginEditor(editorText(true));
-        if (host != null) showKeyboard();
+        inputActive = true;
+        // The next background query records the new baseline; never wait for the editor here.
+        candidateVisibility.beginEditor(null);
+        if (host == null) return;
+        if (keyboardReusable()) {
+            applyModelBar();
+            if (privateEditor) renderModels(Collections.emptyList());
+            refreshModels();
+        } else showKeyboard();
     }
-    private String editorText(boolean monitor) {
+    private boolean keyboardReusable() {
+        android.util.DisplayMetrics m = getResources().getDisplayMetrics();
+        return !keyboardDirty && modelBar != null && builtWidth == m.widthPixels && builtHeight == m.heightPixels && builtDensity == m.densityDpi;
+    }
+    private String editorText() {
         InputConnection ic = getCurrentInputConnection();
         if (ic == null || privateEditor) return null;
         ExtractedTextRequest request = new ExtractedTextRequest();
-        if (monitor) extractionToken++;
-        request.token = extractionToken;
         request.hintMaxChars = 8192;
         request.hintMaxLines = 100;
-        ExtractedText text = ic.getExtractedText(request, monitor ? InputConnection.GET_EXTRACTED_TEXT_MONITOR : 0);
+        ExtractedText text = ic.getExtractedText(request, 0);
         // Only compare full snapshots, never cursor-relative or partial windows.
         if (text == null || text.text == null || text.startOffset != 0 || text.partialStartOffset >= 0) return null;
         return text.text.toString();
     }
-    @Override public void onUpdateExtractedText(int token, ExtractedText text) {
-        super.onUpdateExtractedText(token, text);
-        if (token == extractionToken) refreshModels();
-    }
     @Override public void onUpdateSelection(int oldStart, int oldEnd, int newStart, int newEnd, int candidatesStart, int candidatesEnd) {
         super.onUpdateSelection(oldStart, oldEnd, newStart, newEnd, candidatesStart, candidatesEnd);
+        selection = newStart < 0 || newEnd < 0 ? SELECTION_UNKNOWN : newStart == newEnd ? SELECTION_NONE : SELECTION_RANGE;
         refreshModels();
     }
     @Override public void onFinishInputView(boolean finishingInput) {
         suggestionHandler.removeCallbacks(suggestionRefresh);
         if (suggestionQuery != null) suggestionQuery.invalidate();
-        displayedModels = Collections.emptyList();
-        modelBar = null; modelItems = null;
+        inputActive = false;
+        if (modelBar != null) renderModels(Collections.emptyList());
+        if (keyGrid != null) keyGrid.cancelTouches();
         keyboardTouching = false;
         super.onFinishInputView(finishingInput);
     }
@@ -109,14 +152,14 @@ public class ProductIme extends InputMethodService {
         suggestionHandler.removeCallbacks(suggestionRefresh);
         if (suggestionQuery != null) suggestionQuery.invalidate();
         displayedModels = Collections.emptyList();
-        modelBar = null; modelItems = null;
+        modelBar = null; modelItems = null; keyGrid = null; modelPool.clear();
         host.removeAllViews(); root = column();
         float screenWidth = getResources().getDisplayMetrics().widthPixels / getResources().getDisplayMetrics().density;
         float screenHeight = getResources().getDisplayMetrics().heightPixels / getResources().getDisplayMetrics().density;
         float base = Math.min(screenWidth, Math.min(480f, screenHeight * .72f));
         unit = base / 400f * prefs.scale();
         keyboardHeight = dp(Math.min(Math.max(250,360*unit),screenHeight*.62f));
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(base * prefs.scale()), keyboard ? keyboardHeight : dp(Math.min(330, screenHeight * .65f)), Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(base * prefs.scale()), keyboard ? keyboardHeight + modelBarHeight() : dp(Math.min(330, screenHeight * .65f)), Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM);
         root.setPadding(dp(4*unit), dp(4*unit), dp(4*unit), dp(4*unit));
         host.addView(root, lp);
     }
@@ -147,7 +190,10 @@ public class ProductIme extends InputMethodService {
             b.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x5578DDD0), bg, null));
         }
         b.setSoundEffectsEnabled(false);
-        b.setOnClickListener(v -> { feedback(v); action.run(); }); return b;
+        // Text first: haptics may block on a system call.
+        if (keyboardKey) b.setOnClickListener(v -> { action.run(); feedback(v); });
+        else b.setOnClickListener(v -> { feedback(v); action.run(); });
+        return b;
     }
     private void feedback(View view) { if (prefs.vibration()) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING); }
     private void add(LinearLayout parent, View child, float weight) {
@@ -157,15 +203,22 @@ public class ProductIme extends InputMethodService {
     }
     private void commit(String value) {
         InputConnection ic = getCurrentInputConnection();
-        if (ic != null && ic.commitText(value,1)) candidateVisibility.edited();
+        if (ic != null && ic.commitText(value,1)) edited();
         refreshModels();
+    }
+    /** Our own edits always leave a plain cursor behind. */
+    private void edited() {
+        candidateVisibility.edited();
+        if (selection == SELECTION_RANGE) selection = SELECTION_NONE;
     }
     private void refreshModels() {
         suggestionHandler.removeCallbacks(suggestionRefresh);
         if (suggestionQuery != null) suggestionQuery.invalidate();
-        if (modelBar != null) suggestionHandler.postDelayed(suggestionRefresh, 80);
+        if (modelBar != null && inputActive) suggestionHandler.postDelayed(suggestionRefresh, 120);
     }
     @Override public void onDestroy() {
+        catalogRequest++;
+        if (prefs != null) prefs.unlisten(prefsListener);
         suggestionHandler.removeCallbacks(suggestionRefresh);
         if (suggestionQuery != null) suggestionQuery.invalidate();
         if (suggestionQuery != null) suggestionQuery.close();
@@ -175,12 +228,12 @@ public class ProductIme extends InputMethodService {
         if (modelBar == null || completingModel) return;
         if (keyboardTouching) { refreshModels(); return; }
         InputConnection ic = getCurrentInputConnection();
-        if (!prefs.modelSuggestions() || modelCatalog.isEmpty() || privateEditor || ic == null) {
+        if (!prefs.modelSuggestions() || modelCatalog.isEmpty() || privateEditor || ic == null || selection == SELECTION_RANGE) {
             renderModels(Collections.emptyList());
             return;
         }
         if (suggestionQuery == null) suggestionQuery = new SuggestionQuery();
-        suggestionQuery.request(ic, modelCatalog, candidateVisibility.dismissed(), (matches, snapshot) -> {
+        suggestionQuery.request(ic, modelCatalog, candidateVisibility.dismissed(), selection != SELECTION_NONE, (matches, snapshot) -> {
             if (modelBar == null) return;
             if (keyboardTouching) { refreshModels(); return; }
             if (candidateVisibility.dismissed()) candidateVisibility.observe(snapshot);
@@ -190,19 +243,47 @@ public class ProductIme extends InputMethodService {
     private void renderModels(List<String> matches) {
         if (displayedModels.equals(matches)) return;
         displayedModels = new ArrayList<>(matches);
-        modelItems.removeAllViews();
-        for (String model : matches) {
-            Button choice = button(model, () -> completeModel(model));
-            choice.setTextSize(18); choice.setPadding(dp(12),0,dp(12),0);
-            choice.setContentDescription("输入型号 " + model);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2,-1);
-            lp.setMargins(dp(2),dp(2),dp(2),dp(2)); modelItems.addView(choice,lp);
+        for (int i = 0; i < matches.size(); i++) {
+            if (i == modelPool.size()) modelPool.add(modelChoice());
+            Button choice = modelPool.get(i);
+            String model = matches.get(i);
+            if (!model.equals(choice.getTag())) {
+                choice.setTag(model); choice.setText(model); choice.setContentDescription("输入型号 " + model);
+            }
+            choice.setVisibility(View.VISIBLE);
+            if (choice.getParent() == null) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2,-1);
+                lp.setMargins(dp(2),dp(2),dp(2),dp(2)); modelItems.addView(choice,lp);
+            }
         }
-        boolean visible = !matches.isEmpty();
-        modelBar.setVisibility(visible ? View.VISIBLE : View.GONE);
+        for (int i = matches.size(); i < modelItems.getChildCount(); i++) modelItems.getChildAt(i).setVisibility(View.GONE);
+        // INVISIBLE keeps the reserved strip: the keyboard and the app behind it must not resize while typing.
+        modelBar.setVisibility(matches.isEmpty() ? View.INVISIBLE : View.VISIBLE);
         modelBar.scrollTo(0,0);
+    }
+    private Button modelChoice() {
+        Button choice = button("", () -> { });
+        choice.setOnClickListener(v -> { feedback(v); completeModel((String)v.getTag()); });
+        choice.setTextSize(18); choice.setPadding(dp(12),0,dp(12),0);
+        return choice;
+    }
+    /** Build reusable candidate buttons while nothing else is happening, a few at a time. */
+    private void prepareModelPool() {
+        final LinearLayout items = modelItems;
+        android.os.Looper.myQueue().addIdleHandler(() -> {
+            if (items != modelItems || modelBarHeight() == 0) return false;
+            for (int i = 0; i < 3 && modelPool.size() < ModelMatcher.Index.LIMIT; i++) modelPool.add(modelChoice());
+            return modelPool.size() < ModelMatcher.Index.LIMIT;
+        });
+    }
+    private int modelBarHeight() {
+        return prefs.modelSuggestions() && prefs.hasModels() && !privateEditor ? dp(48) : 0;
+    }
+    /** Height depends on settings and editor type only, never on whether candidates match. */
+    private void applyModelBar() {
+        if (modelBar == null) return;
         android.view.ViewGroup.LayoutParams lp = root.getLayoutParams();
-        int height = keyboardHeight + (visible ? dp(48) : 0);
+        int height = keyboardHeight + modelBarHeight();
         if (lp.height != height) { lp.height = height; root.setLayoutParams(lp); }
     }
     private void completeModel(String model) {
@@ -212,13 +293,13 @@ public class ProductIme extends InputMethodService {
         if (selected != null && selected.length() != 0) { refreshModels(); return; }
         String prefix = ModelMatcher.prefix(ic.getTextBeforeCursor(ModelMatcher.CONTEXT_LIMIT,0));
         int suffix = ModelMatcher.suffixLength(ic.getTextAfterCursor(ModelMatcher.CONTEXT_LIMIT,0));
-        if (suffix < 0 || !ModelMatcher.match(modelCatalog,prefix).contains(model)) { refreshModels(); return; }
+        if (suffix < 0 || !modelCatalog.match(prefix).contains(model)) { refreshModels(); return; }
         completingModel = true;
         ic.beginBatchEdit();
         try {
             ic.finishComposingText();
             if (ic.deleteSurroundingText(prefix.length(),suffix) && ic.commitText(model,1)) {
-                candidateVisibility.dismiss(editorText(false));
+                candidateVisibility.dismiss(editorText());
             }
         } finally { ic.endBatchEdit(); completingModel = false; }
         suggestionHandler.removeCallbacks(suggestionRefresh);
@@ -242,7 +323,7 @@ public class ProductIme extends InputMethodService {
             ic.finishComposingText();
             // Never use cut: it would write the user's text to the clipboard.
             if (ic.performContextMenuAction(android.R.id.selectAll)) {
-                if (ic.commitText("", 1)) candidateVisibility.edited();
+                if (ic.commitText("", 1)) edited();
             }
             else Toast.makeText(this,"此输入框不支持全清，请在应用内选择全部后删除",Toast.LENGTH_SHORT).show();
         } finally { ic.endBatchEdit(); }
@@ -250,24 +331,31 @@ public class ProductIme extends InputMethodService {
     }
     private void backspace() {
         InputConnection ic = getCurrentInputConnection(); if (ic == null) return;
-        CharSequence selection = ic.getSelectedText(0);
-        boolean changed = selection != null && selection.length() > 0 ? ic.commitText("",1) : ic.deleteSurroundingTextInCodePoints(1,0);
-        if (changed) candidateVisibility.edited();
+        boolean range = selection == SELECTION_RANGE;
+        if (selection == SELECTION_UNKNOWN) {
+            CharSequence selected = ic.getSelectedText(0);
+            range = selected != null && selected.length() > 0;
+        }
+        boolean changed = range ? ic.commitText("",1) : ic.deleteSurroundingTextInCodePoints(1,0);
+        if (changed) edited();
         refreshModels();
     }
     private void longPress(Button button, Runnable action) { button.setOnLongClickListener(v -> { feedback(v); action.run(); return true; }); }
     private void showKeyboard() {
         panel(true);
-        modelCatalog = prefs.models();
-        modelBar = new HorizontalScrollView(this); modelBar.setHorizontalScrollBarEnabled(false); modelBar.setVisibility(View.GONE);
+        modelBar = new HorizontalScrollView(this); modelBar.setHorizontalScrollBarEnabled(false); modelBar.setVisibility(View.INVISIBLE);
         modelItems = new LinearLayout(this); modelBar.addView(modelItems,new HorizontalScrollView.LayoutParams(-2,-1));
         FrameLayout keyboardFrame = new FrameLayout(this);
         root.addView(keyboardFrame,new LinearLayout.LayoutParams(-1,-1));
         keyboardFrame.addView(modelBar,new FrameLayout.LayoutParams(-1,dp(48),Gravity.TOP));
-        KeyboardGrid grid = new KeyboardGrid(this);
+        KeyboardGrid grid = keyGrid = new KeyboardGrid(this);
         keyboardFrame.addView(grid,new FrameLayout.LayoutParams(-1,keyboardHeight-root.getPaddingTop()-root.getPaddingBottom(),Gravity.BOTTOM));
         List<String> keys=prefs.gridLayout();
         for(int i=0;i<25;i++) if(!keys.get(i).equals("tail")) grid.put(functionButton(keys.get(i)),i,keys.get(i).equals("0")?2:1);
+        android.util.DisplayMetrics m = getResources().getDisplayMetrics();
+        builtWidth = m.widthPixels; builtHeight = m.heightPixels; builtDensity = m.densityDpi;
+        keyboardDirty = false;
+        prepareModelPool();
         refreshModels();
     }
     private String functionName(String key) {
@@ -294,7 +382,7 @@ public class ProductIme extends InputMethodService {
         } else switch(key) {
             case "clear": b=keyButton("全清",()->clear(getCurrentInputConnection())); longPress(b,this::settings); break;
             case "minus": b=inputButton("−",()->commit("-")); break;
-            case "delete": b=keyButton("退格",this::backspace); break;
+            case "delete": b=inputButton("退格",this::backspace); break;
             case "search": b=keyButton("搜索",this::search); b.setTextColor(Color.rgb(120,221,208)); break;
             default: b=inputButton(key,()->commit(key));
         }

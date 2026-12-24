@@ -23,7 +23,8 @@ final class SuggestionQuery {
         worker.removeCallbacksAndMessages(null);
         main.removeCallbacksAndMessages(null);
     }
-    void request(InputConnection connection, List<String> catalog, boolean observeText, Callback callback) {
+    /** checkSelection asks the editor for a selection; skip it when selection updates already told us. */
+    void request(InputConnection connection, ModelMatcher.Index catalog, boolean observeText, boolean checkSelection, Callback callback) {
         invalidate();
         if (closed) return;
         final int request = generation;
@@ -39,12 +40,12 @@ final class SuggestionQuery {
                     if (text != null && text.text != null && text.startOffset == 0 && text.partialStartOffset < 0) snapshot = text.text.toString();
                 }
                 if (closed || request != generation) return;
-                CharSequence selected = connection.getSelectedText(0);
+                CharSequence selected = checkSelection ? connection.getSelectedText(0) : null;
                 if (closed || request != generation) return;
                 if (selected == null || selected.length() == 0) {
                     String prefix = ModelMatcher.prefix(connection.getTextBeforeCursor(ModelMatcher.CONTEXT_LIMIT,0));
                     if (closed || request != generation) return;
-                    matches = ModelMatcher.match(catalog,prefix);
+                    matches = catalog.match(prefix);
                 }
             } catch (RuntimeException ignored) {
                 // A disconnected or failing editor must not break keyboard input.

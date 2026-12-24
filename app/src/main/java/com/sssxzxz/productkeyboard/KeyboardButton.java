@@ -10,6 +10,8 @@ import android.widget.Button;
 /** Keyboard taps must not wait for View's posted click or pressed-state timeout. */
 final class KeyboardButton extends Button {
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final float slop;
+    private int pointer = -1;
     private boolean tracking;
     private boolean held;
     private boolean commitOnDown;
@@ -18,35 +20,34 @@ final class KeyboardButton extends Button {
         if (tracking && isPressed() && isLongClickable()) held = performLongClick();
     };
 
-    KeyboardButton(Context context) { super(context); }
+    KeyboardButton(Context context) {
+        super(context);
+        // A fast thumb rolls a little; only a deliberate slide away cancels a key.
+        slop = 12 * context.getResources().getDisplayMetrics().density;
+    }
 
     @Override public boolean onTouchEvent(MotionEvent event) {
         if (!isEnabled()) return false;
+        int index = event.getActionIndex();
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 cancelTouch();
-                tracking = true;
-                held = false;
-                setPressed(true);
-                if (commitOnDown) performClick();
-                else if (isLongClickable()) handler.postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
+                begin(event.getPointerId(index));
                 return true;
             case MotionEvent.ACTION_POINTER_DOWN:
-                int index = event.getActionIndex();
-                if (commitOnDown && event.getX(index) >= 0 && event.getY(index) >= 0
-                        && event.getX(index) < getWidth() && event.getY(index) < getHeight()) {
-                    setPressed(true);
-                    performClick();
-                }
+                // Second thumb on the same key: finish the first tap, then start another.
+                flushTap();
+                begin(event.getPointerId(index));
                 return true;
             case MotionEvent.ACTION_MOVE:
-                if (event.getX() < 0 || event.getY() < 0 || event.getX() >= getWidth() || event.getY() >= getHeight()) cancelTouch();
+                int active = event.findPointerIndex(pointer);
+                if (active >= 0 && !near(event,active)) cancelTouch();
                 return true;
+            case MotionEvent.ACTION_POINTER_UP:
             case MotionEvent.ACTION_UP:
-                boolean click = !commitOnDown && tracking && !held && event.getX() >= 0 && event.getY() >= 0
-                        && event.getX() < getWidth() && event.getY() < getHeight();
-                cancelTouch();
-                if (click) performClick();
+                if (event.getPointerId(index) == pointer) {
+                    if (near(event,index)) flushTap(); else cancelTouch();
+                }
                 return true;
             case MotionEvent.ACTION_CANCEL:
                 cancelTouch();
@@ -55,9 +56,28 @@ final class KeyboardButton extends Button {
                 return true;
         }
     }
+    private boolean near(MotionEvent event, int index) {
+        float x = event.getX(index), y = event.getY(index);
+        return x >= -slop && y >= -slop && x < getWidth() + slop && y < getHeight() + slop;
+    }
+    private void begin(int id) {
+        pointer = id;
+        tracking = true;
+        held = false;
+        setPressed(true);
+        if (commitOnDown) performClick();
+        else if (isLongClickable()) handler.postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
+    }
+    /** Commit a tap still waiting for release, so rolling onto the next key keeps typing order. */
+    void flushTap() {
+        boolean click = !commitOnDown && tracking && !held;
+        cancelTouch();
+        if (click) performClick();
+    }
     @Override public boolean performClick() { return super.performClick(); }
-    private void cancelTouch() {
+    void cancelTouch() {
         handler.removeCallbacks(longPress);
+        pointer = -1;
         tracking = false;
         setPressed(false);
     }

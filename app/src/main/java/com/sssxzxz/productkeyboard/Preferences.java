@@ -5,6 +5,8 @@ import java.util.*;
 final class Preferences {
     private final SharedPreferences data;
     Preferences(Context context) { data = context.getSharedPreferences("keyboard", Context.MODE_PRIVATE); }
+    void listen(SharedPreferences.OnSharedPreferenceChangeListener listener) { data.registerOnSharedPreferenceChangeListener(listener); }
+    void unlisten(SharedPreferences.OnSharedPreferenceChangeListener listener) { data.unregisterOnSharedPreferenceChangeListener(listener); }
     // Keep legacy layout IDs and preference keys for seamless upgrades.
     private String listKey(boolean first) { return first ? "custom1.items" : "custom2.items"; }
     private String currentKey(boolean first) { return first ? "combo" : "letter"; }
@@ -73,6 +75,8 @@ final class Preferences {
     void vibration(boolean value) { data.edit().putBoolean("vibration", value).apply(); }
     boolean modelSuggestions() { return data.getBoolean("modelSuggestions", true); }
     void modelSuggestions(boolean value) { data.edit().putBoolean("modelSuggestions", value).apply(); }
+    /** Cheap check that does not parse the catalog. */
+    boolean hasModels() { return data.getString("models","[]").length() > 2; }
     List<String> models() {
         List<String> values = new ArrayList<>();
         try {

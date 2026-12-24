@@ -21,14 +21,26 @@ final class ModelMatcher {
         while (end < after.length() && !Character.isWhitespace(after.charAt(end))) end++;
         return end == CONTEXT_LIMIT ? -1 : end;
     }
-    static List<String> match(List<String> models, String prefix) {
-        List<String> result = new ArrayList<>();
-        if (prefix.isEmpty()) return result;
-        String query = prefix.toLowerCase(Locale.ROOT);
-        for (String model : models) {
-            if (model.toLowerCase(Locale.ROOT).contains(query)) result.add(model);
-            if (result.size() == 30) break;
+    static List<String> match(List<String> models, String prefix) { return new Index(models).match(prefix); }
+
+    /** Immutable catalog with lower-case text prepared once instead of on every keystroke. */
+    static final class Index {
+        static final int LIMIT = 30;
+        static final Index EMPTY = new Index(new ArrayList<>());
+        private final String[] models, lower;
+        Index(List<String> values) {
+            models = values.toArray(new String[0]);
+            lower = new String[models.length];
+            for (int i = 0; i < models.length; i++) lower[i] = models[i].toLowerCase(Locale.ROOT);
         }
-        return result;
+        boolean isEmpty() { return models.length == 0; }
+        List<String> match(String prefix) {
+            List<String> result = new ArrayList<>();
+            if (prefix.isEmpty()) return result;
+            String query = prefix.toLowerCase(Locale.ROOT);
+            for (int i = 0; i < lower.length && result.size() < LIMIT; i++)
+                if (lower[i].contains(query)) result.add(models[i]);
+            return result;
+        }
     }
 }

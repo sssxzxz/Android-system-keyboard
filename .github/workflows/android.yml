@@ -46,6 +46,10 @@ jobs:
     # Runs the release build on an emulator and compares typing smoothness with 0.2.0.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [26, 35] # oldest supported and target
     steps:
       - uses: actions/checkout@v4
         with:
@@ -60,15 +64,19 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Build this version and the 0.2.0 baseline
+      - name: Build this version, 0.2.0 and 0.1.10
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease assembleReleaseAndroidTest -PtestBuildType=release --no-daemon
-          git worktree add /tmp/baseline be6998df39ca6d707fe923f55d39c7a4a91d871d
-          cd /tmp/baseline && chmod +x gradlew && ./gradlew assembleDebug --no-daemon
+          mkdir -p /tmp/old
+          for v in 0.2.0:be6998df39ca6d707fe923f55d39c7a4a91d871d 0.1.10:137ba6c; do
+            git worktree add /tmp/src-${v%%:*} ${v##*:}
+            (cd /tmp/src-${v%%:*} && chmod +x gradlew && ./gradlew assembleDebug --no-daemon)
+            cp /tmp/src-${v%%:*}/app/build/outputs/apk/debug/app-debug.apk /tmp/old/${v%%:*}.apk
+          done
       - uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 35
+          api-level: ${{ matrix.api }}
           arch: x86_64
           target: default
           cores: 4
@@ -78,5 +86,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: device-test
+          name: device-test-${{ matrix.api }}
           path: device-test/

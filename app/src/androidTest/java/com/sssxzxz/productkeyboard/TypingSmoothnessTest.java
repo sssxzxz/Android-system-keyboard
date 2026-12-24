@@ -1,13 +1,9 @@
 package com.sssxzxz.productkeyboard;
 
-import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
-import android.content.Intent;
 import android.graphics.Rect;
 import android.os.*;
-import android.test.InstrumentationTestCase;
 import android.view.*;
-import android.view.accessibility.*;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -17,9 +13,7 @@ import java.util.*;
  * End-to-end smoothness on the real input method window with a 20000 model catalog.
  * Uses only APIs shared with 0.2.0 so the same test APK can measure the old version.
  */
-public class TypingSmoothnessTest extends InstrumentationTestCase {
-    private Activity activity;
-    private EditText editor;
+public class TypingSmoothnessTest extends ImeTestCase {
     private int resizes, lastIme = -1;
     private Preferences prefs;
     private List<String> oldModels; private boolean oldEnabled;
@@ -49,49 +43,20 @@ public class TypingSmoothnessTest extends InstrumentationTestCase {
         android.util.Log.i("TypingBench",text);
         Bundle b = new Bundle(); b.putString("bench",text); getInstrumentation().sendStatus(2,b);
     }
-    private Rect key(String text) {
-        long deadline = SystemClock.uptimeMillis()+8000;
-        do {
-            for (AccessibilityWindowInfo window : getInstrumentation().getUiAutomation().getWindows()) {
-                if (window.getType()!=AccessibilityWindowInfo.TYPE_INPUT_METHOD || window.getRoot()==null) continue;
-                for (AccessibilityNodeInfo node : window.getRoot().findAccessibilityNodeInfosByText(text))
-                    if (text.contentEquals(node.getText()==null?"":node.getText()) && node.isClickable()) {
-                        Rect rect = new Rect(); node.getBoundsInScreen(rect); return rect;
-                    }
-            }
-            SystemClock.sleep(50);
-        } while (SystemClock.uptimeMillis()<deadline);
-        fail("Key not visible: "+text); return null;
-    }
-    private void tap(Rect rect) {
-        long down = SystemClock.uptimeMillis();
-        for (int action : new int[]{MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP}) {
-            MotionEvent event = MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,rect.centerX(),rect.centerY(),0);
-            event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-            getInstrumentation().getUiAutomation().injectInputEvent(event,true); event.recycle();
-        }
-    }
-    private String text() {
-        String[] value = {""};
-        getInstrumentation().runOnMainSync(() -> value[0] = editor.getText().toString()); return value[0];
-    }
     @Override protected void setUp() throws Exception {
         super.setUp();
         prefs = new Preferences(getInstrumentation().getTargetContext());
         oldModels = prefs.models(); oldEnabled = prefs.modelSuggestions();
         List<String> catalog = new ArrayList<>(); for (int i=0;i<20000;i++) catalog.add("MODEL"+i);
         prefs.models(catalog); prefs.modelSuggestions(true);
-        AccessibilityServiceInfo info = getInstrumentation().getUiAutomation().getServiceInfo();
-        info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
-        getInstrumentation().getUiAutomation().setServiceInfo(info);
-        activity = getInstrumentation().startActivitySync(new Intent(getInstrumentation().getTargetContext(),SetupActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        openActivity();
         SystemClock.sleep(700);
         getInstrumentation().runOnMainSync(() -> {
             LinearLayout content = new LinearLayout(activity); content.setPadding(24,200,24,0);
             editor = new EditText(activity); editor.setSingleLine(true); content.addView(editor,new LinearLayout.LayoutParams(-1,-2));
             activity.setContentView(content);
             content.setOnApplyWindowInsetsListener((v,insets) -> {
-                int ime = insets.getInsets(WindowInsets.Type.ime()).bottom;
+                int ime = Build.VERSION.SDK_INT>=30 ? insets.getInsets(WindowInsets.Type.ime()).bottom : insets.getSystemWindowInsetBottom();
                 if (lastIme>=0 && ime!=lastIme) resizes++;
                 lastIme = ime; return insets;
             });

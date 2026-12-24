@@ -6,7 +6,6 @@ import android.os.*;
 import android.view.*;
 import android.view.inputmethod.InputMethodManager;
 
-
 import java.util.*;
 
 /**
@@ -28,7 +27,8 @@ public class TypingSmoothnessTest extends ImeTestCase {
             }));
         }
         String stop() {
-            getInstrumentation().runOnMainSync(() -> Looper.getMainLooper().setMessageLogging(null));
+            List<Long> times = new ArrayList<>();
+            getInstrumentation().runOnMainSync(() -> { Looper.getMainLooper().setMessageLogging(null); times.addAll(this.times); });
             long max = 0, total = 0; int over8 = 0, over16 = 0;
             for (long t:times) { max = Math.max(max,t); total += t; if (t>8000) over8++; if (t>16000) over16++; }
             return "longest_block_ms="+max/1000f+" blocks_over8ms="+over8+" blocks_over16ms="+over16+" main_thread_total_ms="+total/1000;

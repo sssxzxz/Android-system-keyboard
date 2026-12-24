@@ -5,8 +5,8 @@ import android.graphics.Rect;
 import android.os.*;
 import android.view.*;
 import android.view.inputmethod.InputMethodManager;
-import android.widget.EditText;
-import android.widget.LinearLayout;
+
+
 import java.util.*;
 
 /**
@@ -18,25 +18,20 @@ public class TypingSmoothnessTest extends ImeTestCase {
     private Preferences prefs;
     private List<String> oldModels; private boolean oldEnabled;
 
-    /** Pings the main thread, which the keyboard and this editor share, and records how late it answers. */
-    private static final class Stalls {
-        final List<Long> delays = Collections.synchronizedList(new ArrayList<>());
-        final Handler main = new Handler(Looper.getMainLooper());
-        volatile boolean running = true;
-        final Thread thread = new Thread(() -> {
-            while (running) {
-                long sent = SystemClock.elapsedRealtimeNanos();
-                java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
-                main.post(() -> { delays.add((SystemClock.elapsedRealtimeNanos()-sent)/1000); done.countDown(); });
-                try { done.await(); Thread.sleep(2); } catch (InterruptedException e) { return; }
-            }
-        });
-        Stalls() { thread.start(); }
-        String stop() throws InterruptedException {
-            running = false; thread.join();
-            List<Long> sorted = new ArrayList<>(delays); Collections.sort(sorted);
-            int over16 = 0, over32 = 0; for (long d:sorted) { if (d>16000) over16++; if (d>32000) over32++; }
-            return "max_ms="+sorted.get(sorted.size()-1)/1000f+" p99_ms="+sorted.get(sorted.size()*99/100)/1000f+" over16ms="+over16+" over32ms="+over32;
+    /** Times every message on the main thread, which the keyboard and this editor share. */
+    private final class Work {
+        final List<Long> times = new ArrayList<>(); long began;
+        Work() {
+            getInstrumentation().runOnMainSync(() -> Looper.getMainLooper().setMessageLogging(line -> {
+                if (line.startsWith(">")) began = SystemClock.elapsedRealtimeNanos();
+                else if (began!=0) times.add((SystemClock.elapsedRealtimeNanos()-began)/1000);
+            }));
+        }
+        String stop() {
+            getInstrumentation().runOnMainSync(() -> Looper.getMainLooper().setMessageLogging(null));
+            long max = 0, total = 0; int over8 = 0, over16 = 0;
+            for (long t:times) { max = Math.max(max,t); total += t; if (t>8000) over8++; if (t>16000) over16++; }
+            return "longest_block_ms="+max/1000f+" blocks_over8ms="+over8+" blocks_over16ms="+over16+" main_thread_total_ms="+total/1000;
         }
     }
     private void report(String text) {
@@ -50,37 +45,32 @@ public class TypingSmoothnessTest extends ImeTestCase {
         List<String> catalog = new ArrayList<>(); for (int i=0;i<20000;i++) catalog.add("MODEL"+i);
         prefs.models(catalog); prefs.modelSuggestions(true);
         openActivity();
-        SystemClock.sleep(700);
+        openKeyboard();
         getInstrumentation().runOnMainSync(() -> {
-            LinearLayout content = new LinearLayout(activity); content.setPadding(24,200,24,0);
-            editor = new EditText(activity); editor.setSingleLine(true); content.addView(editor,new LinearLayout.LayoutParams(-1,-2));
-            activity.setContentView(content);
-            content.setOnApplyWindowInsetsListener((v,insets) -> {
+            View content = (View)editor.getParent();
+            content.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
+                WindowInsets insets = content.getRootWindowInsets(); if (insets==null) return;
                 int ime = Build.VERSION.SDK_INT>=30 ? insets.getInsets(WindowInsets.Type.ime()).bottom : insets.getSystemWindowInsetBottom();
                 if (lastIme>=0 && ime!=lastIme) resizes++;
-                lastIme = ime; return insets;
+                lastIme = ime;
             });
-            editor.requestFocus();
         });
-        SystemClock.sleep(500);
-        getInstrumentation().runOnMainSync(() -> ((InputMethodManager)activity.getSystemService(Activity.INPUT_METHOD_SERVICE)).showSoftInput(editor,0));
-        key("1"); SystemClock.sleep(1500);
+        SystemClock.sleep(300);
     }
     @Override protected void tearDown() throws Exception {
-        getInstrumentation().runOnMainSync(activity::finish);
         prefs.models(oldModels); prefs.modelSuggestions(oldEnabled);
         super.tearDown();
     }
     public void testTypingNeverResizesTheAppBehindTheKeyboard() throws Exception {
         Rect one = key("1"), two = key("2"), minus = key("−"), clear = key("全清");
-        resizes = 0; Stalls stalls = new Stalls();
+        resizes = 0; Work work = new Work();
         for (int i=0;i<15;i++) {
             tap(one); SystemClock.sleep(220);   // matches
             tap(two); SystemClock.sleep(220);   // matches
             tap(minus); SystemClock.sleep(220); // no match
             tap(clear); SystemClock.sleep(220);
         }
-        String result = stalls.stop();
+        String result = work.stop();
         int[] seen = {0}; getInstrumentation().runOnMainSync(() -> seen[0]=resizes);
         report("typing "+result+" app_resizes="+seen[0]);
         assertEquals("App resized while typing",0,seen[0]);
@@ -88,14 +78,14 @@ public class TypingSmoothnessTest extends ImeTestCase {
     public void testTypingRightAfterSwitchingCellsLosesNothing() throws Exception {
         Rect one = key("1");
         InputMethodManager imm = (InputMethodManager)activity.getSystemService(Activity.INPUT_METHOD_SERVICE);
-        Stalls stalls = new Stalls(); int rounds = 25;
+        Work work = new Work(); int rounds = 25;
         for (int i=0;i<rounds;i++) {
             // Spreadsheet cells restart input on the same editor.
             getInstrumentation().runOnMainSync(() -> imm.restartInput(editor));
             for (int n=0;n<4;n++) { SystemClock.sleep(30); tap(one); }
             SystemClock.sleep(150);
         }
-        String result = stalls.stop(); SystemClock.sleep(500);
+        String result = work.stop(); SystemClock.sleep(500);
         int lost = rounds*4-text().length();
         report("cell_switch "+result+" lost_taps="+lost);
         assertEquals("Lost taps",0,lost);

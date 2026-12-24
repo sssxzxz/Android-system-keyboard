@@ -1,12 +1,8 @@
 package com.sssxzxz.productkeyboard;
 
-import android.app.Activity;
 import android.content.Context;
 import android.graphics.Rect;
 import android.os.SystemClock;
-import android.view.inputmethod.InputMethodManager;
-import android.widget.EditText;
-import android.widget.LinearLayout;
 import java.util.*;
 
 /**
@@ -52,20 +48,13 @@ public class UpgradeTest extends ImeTestCase {
             assertEquals("c",library.current(1)); assertEquals(KeyLayout.mirror(KeyLayout.defaults()),p.gridLayout());
         }
         // And the new keyboard really uses the old libraries.
-        openActivity(); SystemClock.sleep(700);
-        getInstrumentation().runOnMainSync(() -> {
-            LinearLayout content = new LinearLayout(activity); content.setPadding(24,200,24,0);
-            editor = new EditText(activity); editor.setSingleLine(true); content.addView(editor,new LinearLayout.LayoutParams(-1,-2));
-            activity.setContentView(content); editor.requestFocus();
-        });
-        SystemClock.sleep(500);
-        getInstrumentation().runOnMainSync(() -> ((InputMethodManager)activity.getSystemService(Activity.INPUT_METHOD_SERVICE)).showSoftInput(editor,0));
-        Rect zero = key("0"); SystemClock.sleep(1500);
+        openActivity(); openKeyboard();
+        Rect zero = key("0");
         tap(key("甲1")); SystemClock.sleep(200); assertEquals("甲1",text());
         tap(key("全清")); SystemClock.sleep(200); assertEquals("",text());
         tap(zero); tap(zero); tap(key("1")); tap(key("3"));
+        SystemClock.sleep(600); assertEquals("0013",text()); screenshot("upgrade-from-"+from);
         tap(key("0013-旧")); SystemClock.sleep(300); assertEquals("0013-旧",text());
-        getInstrumentation().runOnMainSync(activity::finish);
         context().getSharedPreferences("keyboard",0).edit().clear().commit();
         android.os.Bundle b = new android.os.Bundle(); b.putString("bench","upgrade from versionCode "+from+" OK"); getInstrumentation().sendStatus(2,b);
     }

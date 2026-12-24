@@ -12,7 +12,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
-import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import java.util.Arrays;
 
@@ -77,8 +76,8 @@ public class InputMethodBurstTest extends InstrumentationTestCase {
             getInstrumentation().runOnMainSync(() -> {
                 editor = findEditor(activity.getWindow().getDecorView()); assertNotNull(editor);
                 editor.setText(""); editor.requestFocus();
-                ((InputMethodManager)activity.getSystemService(Activity.INPUT_METHOD_SERVICE)).showSoftInput(editor,0);
             });
+            ImeTestCase.show(getInstrumentation(),activity,editor);
             keyBounds("0"); SystemClock.sleep(400);
             Rect zero = keyBounds("0"), eight = keyBounds("8"), nine = keyBounds("9");
             Rect one = keyBounds("1"), two = keyBounds("2");

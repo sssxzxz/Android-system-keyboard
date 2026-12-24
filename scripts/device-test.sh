@@ -33,6 +33,7 @@ for v in 0.1.10 0.2.0; do [ -f $OLD/$v.apk ] || continue
   adb install -r "$NEW" || { echo "FAILED: install over $v"; FAILED=1; }
   select_ime
   run "upgrade-$v" -e class $PKG.UpgradeTest#testVerify; passed "upgrade-$v"
+  adb pull /sdcard/Android/data/$PKG/files "$OUT/shots-$v" >/dev/null 2>&1
   grep -q 'upgrade from versionCode' "$OUT/upgrade-$v.txt" || { echo "FAILED: $v data was not verified"; FAILED=1; }
 done
 if [ -f $OLD/0.2.0.apk ]; then

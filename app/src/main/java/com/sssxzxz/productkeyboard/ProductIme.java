@@ -30,7 +30,8 @@ public class ProductIme extends InputMethodService {
     // SharedPreferences holds listeners weakly: this field keeps it alive.
     private final android.content.SharedPreferences.OnSharedPreferenceChangeListener prefsListener = (data, key) -> {
         if (key == null || key.equals("models")) loadModels();
-        if (key == null || key.equals("scale") || key.equals("gridLayout.v1") || key.startsWith("sharedCustom.")) keyboardDirty = true;
+        if (key == null || key.equals("scale") || key.equals("gridLayout.v1") || key.startsWith("sharedCustom.")
+                || key.equals("classicLayout") || key.equals("functionsOnRight") || key.equals("functionOrder")) keyboardDirty = true;
     };
     private boolean privateEditor;
     private boolean keyboardTouching;
@@ -43,6 +44,7 @@ public class ProductIme extends InputMethodService {
 
 
     private List<String> layoutDraft;
+    private boolean editingClassic, layoutRight;
     private String selectedLayoutKey;
     private int keyboardHeight;
     @Override public boolean onEvaluateFullscreenMode() { return false; }
@@ -158,7 +160,7 @@ public class ProductIme extends InputMethodService {
         float screenHeight = getResources().getDisplayMetrics().heightPixels / getResources().getDisplayMetrics().density;
         float base = Math.min(screenWidth, Math.min(480f, screenHeight * .72f));
         unit = base / 400f * prefs.scale();
-        keyboardHeight = dp(Math.min(Math.max(250,360*unit),screenHeight*.62f));
+        keyboardHeight = prefs.classicLayout() ? dp(288*unit) : dp(Math.min(Math.max(250,360*unit),screenHeight*.62f));
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(base * prefs.scale()), keyboard ? keyboardHeight + modelBarHeight() : dp(Math.min(330, screenHeight * .65f)), Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM);
         root.setPadding(dp(4*unit), dp(4*unit), dp(4*unit), dp(4*unit));
         host.addView(root, lp);
@@ -350,13 +352,37 @@ public class ProductIme extends InputMethodService {
         keyboardFrame.addView(modelBar,new FrameLayout.LayoutParams(-1,dp(48),Gravity.TOP));
         KeyboardGrid grid = keyGrid = new KeyboardGrid(this);
         keyboardFrame.addView(grid,new FrameLayout.LayoutParams(-1,keyboardHeight-root.getPaddingTop()-root.getPaddingBottom(),Gravity.BOTTOM));
-        List<String> keys=prefs.gridLayout();
-        for(int i=0;i<25;i++) if(!keys.get(i).equals("tail")) grid.put(functionButton(keys.get(i)),i,keys.get(i).equals("0")?2:1);
+        if (prefs.classicLayout()) populateClassic(grid,prefs.functionOrder(),prefs.functionsOnRight(),false);
+        else populateGrid(grid,prefs.gridLayout(),false);
         android.util.DisplayMetrics m = getResources().getDisplayMetrics();
         builtWidth = m.widthPixels; builtHeight = m.heightPixels; builtDensity = m.densityDpi;
         keyboardDirty = false;
         prepareModelPool();
         refreshModels();
+    }
+    private void populateGrid(KeyboardGrid grid, List<String> keys, boolean preview) {
+        for (int i=0;i<keys.size();i++) {
+            String key=keys.get(i);
+            if (!key.equals("tail")) grid.put(preview?layoutButton(key,key,i):functionButton(key),i,key.equals("0")?2:1);
+        }
+    }
+    private void populateClassic(KeyboardGrid grid, List<String> order, boolean right, boolean preview) {
+        for (int i=0;i<order.size();i++) {
+            // Preserve 0.1.x IDs on disk. Both layouts use the same first two public-library bindings.
+            String id=order.get(i);
+            String key=id.equals("combo")?"custom0":id.equals("letter")?"custom1":id;
+            grid.putClassicFunction(preview?layoutButton(id,key,i):functionButton(key),i,right);
+        }
+        for (int i=0;i<12;i++) {
+            if (i==10) continue; // Second half of the wide zero.
+            String key=i==11?"search":i==9?"0":Integer.toString(i+1);
+            Button item;
+            if (preview) {
+                item=button(keyLabel(key),()->{});
+                item.setEnabled(false); item.setClickable(false); item.setAlpha(.5f); fitContent(item);
+            } else item=functionButton(key);
+            grid.putClassicNumber(item,i,i==9?2:1,right);
+        }
     }
     private String functionName(String key) {
         if(key.startsWith("custom")) return "自定义 " + (Integer.parseInt(key.substring(6))+1);
@@ -400,47 +426,68 @@ public class ProductIme extends InputMethodService {
         startActivity(intent);
     }
     private void openLayoutEditor() {
-        layoutDraft=prefs.gridLayout(); selectedLayoutKey=null; layoutEditor();
+        editingClassic=prefs.classicLayout();
+        layoutRight=prefs.functionsOnRight();
+        layoutDraft=editingClassic?prefs.functionOrder():prefs.gridLayout();
+        selectedLayoutKey=null; layoutEditor();
     }
     private void moveLayout(String source,int target) {
-        List<String> moved=KeyLayout.move(layoutDraft,source,target);
-        if(moved==null) { Toast.makeText(this,"0 需要同行连续两格，请选择其他位置",Toast.LENGTH_SHORT).show(); return; }
-        layoutDraft=moved; selectedLayoutKey=null; layoutEditor();
+        if (editingClassic) Collections.swap(layoutDraft,layoutDraft.indexOf(source),target);
+        else {
+            List<String> moved=KeyLayout.move(layoutDraft,source,target);
+            if(moved==null) { Toast.makeText(this,"0 需要同行连续两格，请选择其他位置",Toast.LENGTH_SHORT).show(); return; }
+            layoutDraft=moved;
+        }
+        selectedLayoutKey=null; layoutEditor();
+    }
+    private Button layoutButton(String id,String key,int position) {
+        Button item=button(keyLabel(key),()->{
+            if(selectedLayoutKey==null) {selectedLayoutKey=id;layoutEditor();}
+            else moveLayout(selectedLayoutKey,position);
+        });
+        fitContent(item); item.setContentDescription("调整位置："+functionName(key));
+        if(id.equals(selectedLayoutKey)) item.setTextColor(Color.rgb(120,221,208));
+        item.setOnLongClickListener(v->{selectedLayoutKey=null;return v.startDragAndDrop(ClipData.newPlainText("layout",id),new View.DragShadowBuilder(v),id,0);});
+        item.setOnDragListener((v,event)->{
+            switch(event.getAction()) {
+                case DragEvent.ACTION_DRAG_STARTED: return event.getLocalState() instanceof String && layoutDraft.contains((String)event.getLocalState());
+                case DragEvent.ACTION_DRAG_ENTERED: v.setAlpha(.45f); return true;
+                case DragEvent.ACTION_DRAG_EXITED:
+                case DragEvent.ACTION_DRAG_ENDED: v.setAlpha(1f); return true;
+                case DragEvent.ACTION_DROP:
+                    String source=(String)event.getLocalState(); host.post(()->moveLayout(source,position)); return true;
+                default: return true;
+            }
+        });
+        return item;
     }
     private void layoutEditor() {
         panel(false);
         LinearLayout header=new LinearLayout(this); root.addView(header,new LinearLayout.LayoutParams(-1,dp(44)));
         add(header,button("取消",this::settings),1);
-        Button mirror=button("左右镜像",()->{layoutDraft=KeyLayout.mirror(layoutDraft);selectedLayoutKey=null;layoutEditor();}); mirror.setTextSize(16); add(header,mirror,2);
-        TextView hint=new TextView(this); hint.setText("长按拖动换位，落点高亮；也可依次点选两个键。0 始终占两格。"); hint.setTextSize(12); hint.setTextColor(Color.rgb(179,192,205)); root.addView(hint);
+        String mirrorLabel=editingClassic?(layoutRight?"功能列移到左侧":"功能列移到右侧"):"左右镜像";
+        Button mirror=button(mirrorLabel,()->{
+            if (editingClassic) layoutRight=!layoutRight;
+            else layoutDraft=KeyLayout.mirror(layoutDraft);
+            selectedLayoutKey=null;layoutEditor();
+        }); mirror.setTextSize(16); add(header,mirror,2);
+        TextView hint=new TextView(this);
+        hint.setText(editingClassic?"长按拖动或依次点选两个功能键换位。数字区固定。":"长按拖动换位，落点高亮；也可依次点选两个键。0 始终占两格。");
+        hint.setTextSize(12); hint.setTextColor(Color.rgb(179,192,205)); root.addView(hint);
         ScrollView scroll=new ScrollView(this); root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        KeyboardGrid grid=new KeyboardGrid(this); scroll.addView(grid,new ScrollView.LayoutParams(-1,dp(300)));
-        for(int i=0;i<25;i++) {
-            String key=layoutDraft.get(i); if(key.equals("tail")) continue;
-            final int position=i;
-            Button item=button(keyLabel(key),()->{
-                if(selectedLayoutKey==null) {selectedLayoutKey=key;layoutEditor();}
-                else moveLayout(selectedLayoutKey,position);
-            });
-            fitContent(item); item.setContentDescription("调整位置："+functionName(key));
-            if(key.equals(selectedLayoutKey)) item.setTextColor(Color.rgb(120,221,208));
-            item.setOnLongClickListener(v->{selectedLayoutKey=null;return v.startDragAndDrop(ClipData.newPlainText("layout",key),new View.DragShadowBuilder(v),key,0);});
-            item.setOnDragListener((v,event)->{
-                switch(event.getAction()) {
-                    case DragEvent.ACTION_DRAG_STARTED: return event.getLocalState() instanceof String && layoutDraft.contains((String)event.getLocalState());
-                    case DragEvent.ACTION_DRAG_ENTERED: v.setAlpha(.45f); return true;
-                    case DragEvent.ACTION_DRAG_EXITED:
-                    case DragEvent.ACTION_DRAG_ENDED: v.setAlpha(1f); return true;
-                    case DragEvent.ACTION_DROP:
-                        String source=(String)event.getLocalState(); host.post(()->moveLayout(source,position)); return true;
-                    default: return true;
-                }
-            });
-            grid.put(item,i,key.equals("0")?2:1);
-        }
+        KeyboardGrid grid=new KeyboardGrid(this); scroll.addView(grid,new ScrollView.LayoutParams(-1,dp(editingClassic?212:300)));
+        if (editingClassic) populateClassic(grid,layoutDraft,layoutRight,true);
+        else populateGrid(grid,layoutDraft,true);
         LinearLayout actions=new LinearLayout(this); root.addView(actions,new LinearLayout.LayoutParams(-1,dp(44)));
-        Button reset=button("恢复默认",()->{layoutDraft=KeyLayout.defaults();selectedLayoutKey=null;layoutEditor();}); reset.setTextSize(16); add(actions,reset,1);
-        add(actions,button("保存",()->{prefs.saveGridLayout(layoutDraft);showKeyboard();}),1);
+        Button reset=button("恢复默认",()->{
+            layoutDraft=editingClassic?Preferences.defaultOrder():KeyLayout.defaults();
+            layoutRight=false; selectedLayoutKey=null; layoutEditor();
+        }); reset.setTextSize(16); add(actions,reset,1);
+        add(actions,button("保存",()->{
+            if (editingClassic) prefs.saveLayout(layoutRight,layoutDraft);
+            else prefs.saveGridLayout(layoutDraft);
+            showKeyboard();
+        }),1);
     }
     private void toolbar(String title, String action, Runnable run) {
         LinearLayout bar = new LinearLayout(this); root.addView(bar,new LinearLayout.LayoutParams(-1,dp(44)));
@@ -501,6 +548,17 @@ public class ProductIme extends InputMethodService {
         panel(false); toolbar("设置",null,null);
         ScrollView scroll = new ScrollView(this); root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout options = column(); scroll.addView(options);
+        Switch classic = new Switch(this); classic.setText("使用老版布局");
+        classic.setTextSize(16); classic.setTextColor(Color.rgb(235,241,247));
+        classic.setChecked(prefs.classicLayout());
+        classic.setOnCheckedChangeListener((button,checked) -> prefs.classicLayout(checked));
+        options.addView(classic,new LinearLayout.LayoutParams(-1,dp(48)));
+        TextView layoutHint = new TextView(this);
+        layoutHint.setText("3×4 数字区加一列功能键，关闭后恢复 5×5。");
+        layoutHint.setPadding(0,0,0,dp(6));
+        layoutHint.setTextColor(Color.rgb(179,192,205)); layoutHint.setTextSize(12);
+        options.addView(layoutHint);
+        Button layout = button("按键布局",this::openLayoutEditor); options.addView(layout,new LinearLayout.LayoutParams(-1,dp(48)));
         Switch outside = new Switch(this); outside.setText("触碰键盘外区域时收起");
         outside.setTextSize(16); outside.setTextColor(Color.rgb(235,241,247));
         outside.setChecked(prefs.hideOnOutsideTouch());
@@ -518,7 +576,6 @@ public class ProductIme extends InputMethodService {
             android.content.Intent intent = new android.content.Intent(this, ModelImportActivity.class);
             intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(intent);
         }); models.setTextSize(17); options.addView(models,new LinearLayout.LayoutParams(-1,dp(48)));
-        Button layout = button("按键布局",this::openLayoutEditor); options.addView(layout,new LinearLayout.LayoutParams(-1,dp(48)));
         Button resize=button("上下拖动此处调整大小 · "+Math.round(prefs.scale()*100)+"%",()->{});
         final float[] initial=new float[2];
         resize.setOnTouchListener((v,event)->{ if(event.getAction()==MotionEvent.ACTION_DOWN){initial[0]=event.getRawY();initial[1]=prefs.scale();return true;} if(event.getAction()==MotionEvent.ACTION_MOVE){prefs.scale(initial[1]+(initial[0]-event.getRawY())/dp(400)); resize.setText("大小 · "+Math.round(prefs.scale()*100)+"%");return true;} if(event.getAction()==MotionEvent.ACTION_UP){v.performClick();settings();return true;} return true; });

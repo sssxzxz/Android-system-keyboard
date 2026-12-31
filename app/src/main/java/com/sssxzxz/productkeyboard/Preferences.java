@@ -57,6 +57,8 @@ final class Preferences {
         save(first, values, selected.equals(original) ? replacement : selected);
     }
     CustomLibrary customs() { return new CustomLibrary(data); }
+    boolean classicLayout() { return data.getBoolean("classicLayout", false); }
+    void classicLayout(boolean enabled) { data.edit().putBoolean("classicLayout", enabled).apply(); }
     List<String> gridLayout() {
         String raw=data.getString("gridLayout.v1",null);
         if(raw==null) return KeyLayout.defaults();

@@ -64,12 +64,12 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Build this version, 0.2.0 and 0.1.10
+      - name: Build this version, 0.2.1, 0.2.0 and 0.1.10
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease assembleReleaseAndroidTest -PtestBuildType=release --no-daemon
           mkdir -p /tmp/old
-          for v in 0.2.0:be6998df39ca6d707fe923f55d39c7a4a91d871d 0.1.10:137ba6c; do
+          for v in 0.2.1:a0262a8eeb5088eab01e62d88795f5911a718135 0.2.0:be6998df39ca6d707fe923f55d39c7a4a91d871d 0.1.10:137ba6c; do
             git worktree add /tmp/src-${v%%:*} ${v##*:}
             (cd /tmp/src-${v%%:*} && chmod +x gradlew && ./gradlew assembleDebug --no-daemon)
             cp /tmp/src-${v%%:*}/app/build/outputs/apk/debug/app-debug.apk /tmp/old/${v%%:*}.apk

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run on a dedicated emulator only: tests reset the keyboard's settings.
 # Build first: ./gradlew assembleRelease assembleReleaseAndroidTest -PtestBuildType=release
-# Optional old versions for upgrade and smoothness comparison: /tmp/old/0.1.10.apk, /tmp/old/0.2.0.apk
+# Optional old versions for upgrade and smoothness comparison: /tmp/old/{0.1.10,0.2.0,0.2.1}.apk
 set -uo pipefail
 OUT=device-test; mkdir -p "$OUT"
 PKG=com.sssxzxz.productkeyboard
@@ -26,7 +26,7 @@ adb shell input keyevent 82; adb shell settings put system screen_off_timeout 18
 adb shell settings put global hide_error_dialogs 1
 sleep 15
 
-for v in 0.1.10 0.2.0; do [ -f $OLD/$v.apk ] || continue
+for v in 0.1.10 0.2.0 0.2.1; do [ -f $OLD/$v.apk ] || continue
   echo "== upgrade from $v =="
   fresh $OLD/$v.apk
   run "seed-$v" -e class $PKG.UpgradeTest#testSeed; passed "seed-$v"

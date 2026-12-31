@@ -52,10 +52,13 @@ public abstract class ImeTestCase extends InstrumentationTestCase {
         for (AccessibilityWindowInfo window : instrumentation.getUiAutomation().getWindows()) {
             if (window.getType()!=AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue;
             AccessibilityNodeInfo root = window.getRoot(); if (root==null) continue;
-            for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(text))
-                if (text.contentEquals(node.getText()==null?"":node.getText()) && node.isClickable()) {
+            for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(text)) {
+                String label=node.getText()==null?"":node.getText().toString();
+                // Older Android versions append the localized on/off state to a Switch's label.
+                if (node.isClickable() && (text.equals(label) || (node.isCheckable() && label.startsWith(text+" ")))) {
                     node.refresh(); Rect rect = new Rect(); node.getBoundsInScreen(rect); return rect;
                 }
+            }
         }
         return null;
     }
@@ -76,8 +79,15 @@ public abstract class ImeTestCase extends InstrumentationTestCase {
         }
     }
     protected void tap(Rect rect) {
+        touch(rect,0);
+    }
+    protected void longPress(Rect rect) {
+        touch(rect,ViewConfiguration.getLongPressTimeout()+250);
+    }
+    private void touch(Rect rect,long holdMs) {
         long down = SystemClock.uptimeMillis();
         for (int action : new int[]{MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP}) {
+            if (action==MotionEvent.ACTION_UP && holdMs>0) SystemClock.sleep(holdMs);
             MotionEvent event = MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,rect.centerX(),rect.centerY(),0);
             event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
             getInstrumentation().getUiAutomation().injectInputEvent(event,true); event.recycle();

@@ -81,6 +81,10 @@ public class InputMethodBurstTest extends InstrumentationTestCase {
             keyBounds("0"); SystemClock.sleep(400);
             Rect zero = keyBounds("0"), eight = keyBounds("8"), nine = keyBounds("9");
             Rect one = keyBounds("1"), two = keyBounds("2");
+            getInstrumentation().runOnMainSync(() -> {
+                int[] location = new int[2]; editor.getLocationOnScreen(location);
+                assertTrue("Trial field hidden by keyboard",location[1]+editor.getHeight()<=one.top);
+            });
             StringBuilder expected = new StringBuilder();
             for (int i=0;i<20;i++) {
                 tap(zero,false);

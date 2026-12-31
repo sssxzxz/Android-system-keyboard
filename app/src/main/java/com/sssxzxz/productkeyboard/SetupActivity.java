@@ -12,7 +12,7 @@ public class SetupActivity extends Activity {
         super.onCreate(state);
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(28, 60, 28, 28);
+        layout.setPadding(28, 28, 28, 16);
         TextView title = new TextView(this);
         title.setText("商品键盘\n\n专用于商品型号输入。\n长按全清进入设置，可切换老版布局或调整按键位置。长按自定义键选择公共库内容。\n所有配置只保存在本机，不联网、不记录输入历史。\n");
         title.setTextSize(20);
@@ -32,13 +32,19 @@ public class SetupActivity extends Activity {
         });
         layout.addView(test);
         ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.addView(layout);
-        setContentView(scroll);
-        scroll.setOnApplyWindowInsetsListener((v, insets) -> {
+        // A ScrollView treats its whole height as visible when revealing the focused child.
+        // Keep the keyboard inset outside it so the trial field stays above either layout.
+        FrameLayout screen = new FrameLayout(this);
+        screen.addView(scroll);
+        setContentView(screen);
+        scroll.addOnLayoutChangeListener((v,l,t,r,b,oldL,oldT,oldR,oldB) -> {
+            if (test.hasFocus() && b-t != oldB-oldT)
+                test.requestRectangleOnScreen(new android.graphics.Rect(0,0,test.getWidth(),test.getHeight()),true);
+        });
+        screen.setOnApplyWindowInsetsListener((v, insets) -> {
             int bottom = insets.getSystemWindowInsetBottom();
             if (android.os.Build.VERSION.SDK_INT >= 30) bottom = Math.max(bottom, insets.getInsets(android.view.WindowInsets.Type.ime()).bottom);
-            layout.setPadding(28, insets.getSystemWindowInsetTop() + 28, 28, 16);
-            scroll.setPadding(0, 0, 0, bottom);
-            if (test.hasFocus()) test.post(() -> test.requestRectangleOnScreen(new android.graphics.Rect(0,0,test.getWidth(),test.getHeight()),true));
+            screen.setPadding(0, insets.getSystemWindowInsetTop(), 0, bottom);
             return insets;
         });
     }
